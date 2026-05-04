@@ -1,0 +1,9 @@
+# OS
+.DS_Store
+Thumbs.db
+settings.json
+.env
+QUICKSTART.md
+AGENTS.md
+*.pyc
+prompts.md

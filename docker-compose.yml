@@ -1,0 +1,198 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: wardrobe_user
+      POSTGRES_PASSWORD: wardrobe_pass
+      POSTGRES_DB: wardrobe_db
+    ports:
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wardrobe_user -d wardrobe_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      POSTGRES_SERVER: db
+      POSTGRES_USER: wardrobe_user
+      POSTGRES_PASSWORD: wardrobe_pass
+      POSTGRES_DB: wardrobe_db
+      POSTGRES_PORT: 5432
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_STORAGE_PATH: /app/storage
+      API_BASE_URL: ${API_BASE_URL:-http://localhost:8000}
+      DREAMO_SERVICE_URL: http://dreamo:9000
+      DREAMO_GENERATE_TIMEOUT_SECONDS: ${DREAMO_GENERATE_TIMEOUT_SECONDS:-900}
+      DREAMO_DEFAULT_STEPS: ${DREAMO_DEFAULT_STEPS:-4}
+      ROBOFLOW_API_URL: ${ROBOFLOW_API_URL:-https://serverless.roboflow.com}
+      ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
+      ROBOFLOW_WORKSPACE_NAME: ${ROBOFLOW_WORKSPACE_NAME:-}
+      ROBOFLOW_WORKFLOW_ID: ${ROBOFLOW_WORKFLOW_ID:-}
+      ROBOFLOW_IMAGE_INPUT_NAME: ${ROBOFLOW_IMAGE_INPUT_NAME:-image}
+      ROBOFLOW_TIMEOUT_SECONDS: ${ROBOFLOW_TIMEOUT_SECONDS:-30}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      PYTHONPATH: /app
+    ports:
+      - "${BACKEND_HOST_PORT:-8000}:8000"
+    volumes:
+      - backend_storage:/app/storage
+
+  celery-clothing:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      POSTGRES_SERVER: db
+      POSTGRES_USER: wardrobe_user
+      POSTGRES_PASSWORD: wardrobe_pass
+      POSTGRES_DB: wardrobe_db
+      POSTGRES_PORT: 5432
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_STORAGE_PATH: /app/storage
+      PYTHONPATH: /app:/opt/Hunyuan3D-2
+      PYOPENGL_PLATFORM: egl
+      HF_HOME: /models/hunyuan/hf
+      HY3DGEN_MODELS: /models/hunyuan/hy3dgen
+      HUGGINGFACE_HUB_TOKEN: ${HUGGINGFACE_HUB_TOKEN:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+      HUNYUAN3D_ENABLED: ${HUNYUAN3D_ENABLED:-false}
+      HUNYUAN3D_MODEL_PATH: ${HUNYUAN3D_MODEL_PATH:-tencent/Hunyuan3D-2mini}
+      HUNYUAN3D_SHAPE_SUBFOLDER: ${HUNYUAN3D_SHAPE_SUBFOLDER:-hunyuan3d-dit-v2-mini-fast}
+      HUNYUAN3D_LOW_VRAM: ${HUNYUAN3D_LOW_VRAM:-true}
+      HUNYUAN3D_SKIP_TEXTURE: ${HUNYUAN3D_SKIP_TEXTURE:-true}
+      HUNYUAN3D_SHAPE_STEPS: ${HUNYUAN3D_SHAPE_STEPS:-12}
+      HUNYUAN3D_OCTREE_RESOLUTION: ${HUNYUAN3D_OCTREE_RESOLUTION:-256}
+      HUNYUAN3D_NUM_CHUNKS: ${HUNYUAN3D_NUM_CHUNKS:-4000}
+    command: >
+      celery -A app.core.celery_app worker
+      --queues=clothing_pipeline
+      --concurrency=1
+      --loglevel=info
+    volumes:
+      - backend_storage:/app/storage
+      - hunyuan_models:/models/hunyuan
+      - ./Hunyuan3D-2:/opt/Hunyuan3D-2:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  celery-styled-gen:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      POSTGRES_SERVER: db
+      POSTGRES_USER: wardrobe_user
+      POSTGRES_PASSWORD: wardrobe_pass
+      POSTGRES_DB: wardrobe_db
+      POSTGRES_PORT: 5432
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_STORAGE_PATH: /app/storage
+      DREAMO_SERVICE_URL: http://dreamo:9000
+      DREAMO_GENERATE_TIMEOUT_SECONDS: ${DREAMO_GENERATE_TIMEOUT_SECONDS:-900}
+      DREAMO_DEFAULT_STEPS: ${DREAMO_DEFAULT_STEPS:-4}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      PYTHONPATH: /app
+    command: >
+      celery -A app.core.celery_app worker
+      --queues=styled_generation
+      --concurrency=1
+      --loglevel=info
+    volumes:
+      - backend_storage:/app/storage
+
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      POSTGRES_SERVER: db
+      POSTGRES_USER: wardrobe_user
+      POSTGRES_PASSWORD: wardrobe_pass
+      POSTGRES_DB: wardrobe_db
+      POSTGRES_PORT: 5432
+      REDIS_URL: redis://redis:6379/0
+      LOCAL_STORAGE_PATH: /app/storage
+      PYTHONPATH: /app
+    command: >
+      celery -A app.core.celery_app beat
+      --loglevel=info
+    volumes:
+      - backend_storage:/app/storage
+
+  dreamo:
+    build:
+      context: ./DreamO
+      dockerfile: Dockerfile
+    environment:
+      DREAMO_VERSION: ${DREAMO_VERSION:-v1.1}
+      DREAMO_OFFLOAD: ${DREAMO_OFFLOAD:-true}
+      DREAMO_NO_TURBO: ${DREAMO_NO_TURBO:-false}
+      DREAMO_QUANT: ${DREAMO_QUANT:-none}
+      DREAMO_DEVICE: ${DREAMO_DEVICE:-auto}
+      HUGGINGFACE_HUB_TOKEN: ${HUGGINGFACE_HUB_TOKEN:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+    ports:
+      - "${DREAMO_HOST_PORT:-9000}:9000"
+    volumes:
+      - dreamo_models:/app/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+volumes:
+  pg_data:
+  backend_storage:
+  dreamo_models:
+  hunyuan_models:
